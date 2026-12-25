@@ -3,6 +3,7 @@ uvicorn[standard]
 pymongo
 neo4j
 python-dotenv
-pydantic
+pydantic[email]
 pytest
 httpx
+mongomock
