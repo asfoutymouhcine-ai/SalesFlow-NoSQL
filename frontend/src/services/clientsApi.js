@@ -8,7 +8,8 @@ async function appeler(chemin, options) {
     if (res.status === 422) throw new Error("Saisie invalide : vérifiez le nom et l’adresse e-mail.");
     throw new Error(err.detail || `Erreur HTTP ${res.status}`);
   }
-  return res.json();
+  // 204 : suppression réussie, réponse vide
+  return res.status === 204 ? null : res.json();
 }
 
 const json = (method, donnees) => ({
@@ -23,3 +24,6 @@ export const searchClients = (q) => appeler(`/clients?q=${encodeURIComponent(q)}
 
 export const updateClient = (id, donnees) =>
   appeler(`/clients/${encodeURIComponent(id)}`, json("PATCH", donnees));
+
+export const deleteClient = (id) =>
+  appeler(`/clients/${encodeURIComponent(id)}`, { method: "DELETE" });

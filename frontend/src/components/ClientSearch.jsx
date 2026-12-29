@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { searchClients, updateClient } from "../services/clientsApi";
+import { deleteClient, searchClients, updateClient } from "../services/clientsApi";
 
 export default function ClientSearch({ version }) {
   const [q, setQ] = useState("");
   const [clients, setClients] = useState([]);
   const [edition, setEdition] = useState(null);
   const [message, setMessage] = useState("");
+  const [aSupprimer, setASupprimer] = useState(null);
 
   async function charger(texte) {
     try {
@@ -41,6 +42,22 @@ export default function ClientSearch({ version }) {
     }
   }
 
+  async function supprimer(client) {
+    if (aSupprimer !== client._id) {
+      setASupprimer(client._id); // premier clic : demander confirmation
+      return;
+    }
+    setASupprimer(null);
+    try {
+      await deleteClient(client._id);
+      setClients((liste) => liste.filter((c) => c._id !== client._id));
+      setEdition(null);
+      setMessage(`Client ${client.nom} supprimé.`);
+    } catch (err) {
+      setMessage(err.message);
+    }
+  }
+
   return (
     <section>
       <h2>Rechercher un client</h2>
@@ -57,6 +74,9 @@ export default function ClientSearch({ version }) {
             {c.nom} ({c.email || "sans e-mail"}){" "}
             <button type="button" onClick={() => setEdition({ ...c, email: c.email || "" })}>
               Modifier
+            </button>{" "}
+            <button type="button" onClick={() => supprimer(c)}>
+              {aSupprimer === c._id ? "Confirmer la suppression" : "Supprimer"}
             </button>
           </li>
         ))}
