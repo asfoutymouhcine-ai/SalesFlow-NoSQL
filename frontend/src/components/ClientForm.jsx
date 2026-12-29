@@ -1,8 +1,10 @@
-﻿import { useState } from "react";
+import { useState } from "react";
 import { createClient } from "../services/clientsApi";
 
+const VIDE = { nom: "", email: "" };
+
 export default function ClientForm({ onCreated }) {
-  const [form, setForm] = useState({ code: "", nom: "", email: "", telephone: "" });
+  const [form, setForm] = useState(VIDE);
   const [status, setStatus] = useState({ loading: false, error: "", ok: "" });
 
   function handleChange(e) {
@@ -15,20 +17,22 @@ export default function ClientForm({ onCreated }) {
     setStatus({ loading: true, error: "", ok: "" });
     try {
       const created = await createClient(form);
-      setStatus({ loading: false, error: "", ok: `Client ${created.code || form.code} enregistré.` });
-      setForm({ code: "", nom: "", email: "", telephone: "" });
+      setStatus({ loading: false, error: "", ok: `Client ${created.nom} enregistré.` });
+      setForm(VIDE);
       onCreated?.(created);
     } catch (err) {
-      setStatus({ loading: false, error: err.message, ok: "" });
+      // Une erreur 422 de FastAPI renvoie une liste : le message serait illisible
+      const message = err.message.includes("[object")
+        ? "Saisie invalide : vérifiez le nom et l’adresse e-mail."
+        : err.message;
+      setStatus({ loading: false, error: message, ok: "" });
     }
   }
 
   return (
     <form onSubmit={handleSubmit}>
-      <input name="code" placeholder="Code (ex. C003)" value={form.code} onChange={handleChange} required />
       <input name="nom" placeholder="Nom complet" value={form.nom} onChange={handleChange} required />
-      <input name="email" type="email" placeholder="Email" value={form.email} onChange={handleChange} />
-      <input name="telephone" placeholder="Téléphone" value={form.telephone} onChange={handleChange} />
+      <input name="email" type="email" placeholder="Email (facultatif)" value={form.email} onChange={handleChange} />
       <button type="submit" disabled={status.loading}>
         {status.loading ? "Envoi..." : "Enregistrer le client"}
       </button>
