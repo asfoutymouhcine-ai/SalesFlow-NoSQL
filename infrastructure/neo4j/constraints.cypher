@@ -1,0 +1,13 @@
+CREATE CONSTRAINT client_id_unique IF NOT EXISTS
+FOR (c:Client) REQUIRE c.id IS UNIQUE;
+
+CREATE CONSTRAINT produit_id_unique IF NOT EXISTS
+FOR (p:Produit) REQUIRE p.id IS UNIQUE;
+
+CREATE CONSTRAINT categorie_id_unique IF NOT EXISTS
+FOR (c:Categorie) REQUIRE c.id IS UNIQUE;
+
+CREATE CONSTRAINT vente_id_unique IF NOT EXISTS
+FOR (v:Vente) REQUIRE v.id IS UNIQUE;
+
+SHOW CONSTRAINTS;

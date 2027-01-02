@@ -1,0 +1,36 @@
+* { box-sizing: border-box }
+body { margin: 0; background: #f4f7fa; color: #172d44; font: 15px/1.5 "Segoe UI", sans-serif }
+header { background: #132d43; color: white }
+header div, main { width: min(1140px, 92%); margin: auto }
+header div, .heading, li { display: flex; align-items: center; justify-content: space-between; gap: 12px }
+header div { padding: 16px 0 }
+header b { font-size: 21px; letter-spacing: -.6px }
+header i { display: inline-block; width: 32px; text-align: center; font-style: normal; background: #66e1c2; color: #123043; border-radius: 9px }
+header span { color: #abdfdc; font-size: 14px }
+.heading { margin: 32px 0 22px; flex-wrap: wrap }
+h1, h2, ul { margin: 0 }
+h1 { font-size: clamp(24px, 4vw, 32px); letter-spacing: -1px }
+h2 { font-size: 19px; letter-spacing: -.4px }
+button, select { font: inherit; border-radius: 8px; padding: 10px 14px; cursor: pointer }
+button { background: #006e62; color: white; border: none; font-weight: 600 }
+button:hover { background: #03554e }
+.filters, section { background: white; border: 1px solid #dce5ec; border-radius: 15px; padding: 22px; box-shadow: 0 3px 10px #19324a05 }
+.filters, .grid { display: grid; gap: 18px; grid-template-columns: repeat(3,minmax(0,1fr)) }
+label { font-size: 14px; font-weight: 600 }
+select { display: block; width: 100%; border: 1px solid #c6d3dc; color: inherit; background: white; font-weight: 400; margin-top: 7px; text-overflow: ellipsis }
+select:disabled { cursor: default; background: #f5f8fa }
+.grid { margin: 20px 0 48px; grid-template-columns: repeat(2,minmax(0,1fr)) }
+p { color: #556980; margin: 4px 0 0; font-size: 14px }
+.empty, [role] { padding: 24px 10px; background: #f5f8fb; text-align: center; border-radius: 10px; margin-top: 20px }
+[role=alert] { color: #952e2e; background: #fff1ee }
+ul { padding: 0; margin-top: 18px; max-height: 330px; overflow: auto }
+li { border-top: 1px solid #e6edf2; padding: 14px 0; overflow-wrap: anywhere }
+li span { background: #def6ef; color: #04695f; padding: 4px 10px; border-radius: 16px; font-size: 13px; font-weight: 600; flex-shrink: 0 }
+details { width: 100% }
+summary { cursor: pointer; line-height: 2.3 }
+.status { margin: 0 6px; background: #edf2ff; color: #334f90 }
+@media (max-width: 780px) {
+  .grid, .filters { grid-template-columns: minmax(0,1fr); gap: 12px }
+  .filters, section { padding: 16px }
+  .heading { margin: 20px 0 }
+}
