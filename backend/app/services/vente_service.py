@@ -8,7 +8,7 @@ RG15 : outbox transactionnelle.
 
 from collections import defaultdict
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
 from uuid import uuid4
 
 from bson.decimal128 import Decimal128
@@ -19,6 +19,7 @@ from app.config.mongodb import client, db
 from app.models.vente import VenteCreate, VenteUpdate
 
 
+# Collections MongoDB
 ventes = db["ventes"]
 produits = db["produits"]
 clients = db["clients"]
@@ -28,11 +29,15 @@ CENTIME = Decimal("0.01")
 
 
 def maintenant():
+    """Retourner la date actuelle en UTC."""
     return datetime.now(timezone.utc)
 
 
 def argent(valeur):
-    """Arrondir un montant en DH."""
+    """Convertir et arrondir un montant en DH."""
+    if isinstance(valeur, Decimal128):
+        valeur = valeur.to_decimal()
+
     return Decimal(str(valeur)).quantize(
         CENTIME,
         rounding=ROUND_HALF_UP
@@ -40,6 +45,7 @@ def argent(valeur):
 
 
 def erreur(code, message):
+    """Lever une erreur HTTP."""
     raise HTTPException(
         status_code=code,
         detail=message
@@ -75,6 +81,7 @@ def formater_vente(document):
 
 
 def obtenir_vente(vente_id, session=None):
+    """Rechercher une vente par son identifiant."""
     document = ventes.find_one(
         {"_id": vente_id},
         session=session
@@ -87,11 +94,7 @@ def obtenir_vente(vente_id, session=None):
 
 
 def verifier_client(client_id, session):
-    """
-    RG05 : le client doit exister.
-    Pas de contournement si le module
-    Clients n'est pas encore disponible.
-    """
+    """RG05 : verifier que le client existe."""
     if clients.find_one(
         {"_id": client_id},
         session=session
@@ -101,29 +104,75 @@ def verifier_client(client_id, session):
 
 def preparer_lignes(lignes, session):
     """
-    RG05 : produits existants.
-    RG06 : conserver les prix appliques.
+    RG05 : verifier l'existence des produits.
+    RG06 : recuperer les prix depuis MongoDB.
+
+    Le client fournit :
+    - produitId
+    - quantite
+
+    Le backend determine le prix unitaire.
     """
     resultat = []
     total = Decimal("0.00")
 
     for ligne in lignes:
-        if produits.find_one(
+
+        # Verifier la quantite.
+        if ligne.quantite <= 0:
+            erreur(
+                422,
+                "Quantite strictement positive obligatoire"
+            )
+
+        # Recuperer le produit depuis MongoDB.
+        produit = produits.find_one(
             {"_id": ligne.produitId},
             session=session
-        ) is None:
+        )
+
+        if produit is None:
             erreur(
                 422,
                 f"Produit inexistant : {ligne.produitId}"
             )
 
-        prix = argent(ligne.prixUnitaire)
+        # Recuperer le prix du produit.
+        prix_stocke = produit.get("prix")
+
+        if prix_stocke is None:
+            erreur(
+                422,
+                f"Prix manquant : {ligne.produitId}"
+            )
+
+        # Convertir le prix en Decimal.
+        try:
+            prix = argent(prix_stocke)
+        except (
+            InvalidOperation,
+            ValueError,
+            TypeError,
+            ArithmeticError
+        ):
+            erreur(
+                422,
+                f"Prix invalide : {ligne.produitId}"
+            )
+
+        if not prix.is_finite():
+            erreur(
+                422,
+                f"Prix invalide : {ligne.produitId}"
+            )
 
         if prix < 0:
             erreur(422, "Prix negatif interdit")
 
+        # Calculer le montant de cette ligne.
         total += prix * ligne.quantite
 
+        # Conserver le prix applique.
         resultat.append({
             "produitId": ligne.produitId,
             "quantite": ligne.quantite,
@@ -139,7 +188,7 @@ def ajouter_evenement(
     version,
     session
 ):
-    """RG15 : evenement dans la transaction."""
+    """RG15 : enregistrer un evenement Outbox."""
     sync.insert_one(
         {
             "_id": str(uuid4()),
@@ -155,7 +204,7 @@ def ajouter_evenement(
 
 
 def quantites_cumulees(lignes):
-    """RG08 : cumuler les lignes par produit."""
+    """RG08 : cumuler les quantites par produit."""
     quantites = defaultdict(int)
 
     for ligne in lignes:
@@ -166,13 +215,13 @@ def quantites_cumulees(lignes):
 
 def changer_stock(lignes, sens, session):
     """
-    RG08-RG09 : stock atomique.
+    RG08-RG09 : modifier le stock atomiquement.
 
-    sens = -1 : debit
-    sens = +1 : restitution
+    sens = -1 : retirer du stock
+    sens = +1 : restituer au stock
 
-    Une transaction annule tous les changements
-    si une operation echoue.
+    Les modifications sont effectuees
+    dans la transaction MongoDB.
     """
     quantites = quantites_cumulees(lignes)
 
@@ -182,6 +231,7 @@ def changer_stock(lignes, sens, session):
 
         filtre = {"_id": produit_id}
 
+        # Empecher le stock negatif.
         if sens == -1:
             filtre["stock"] = {"$gte": quantite}
 
@@ -202,13 +252,14 @@ def changer_stock(lignes, sens, session):
                 f"Stock insuffisant ou produit absent : {produit_id}"
             )
 
-        # Le stock modifie doit aussi etre synchronise.
+        # Recuperer la nouvelle version.
         document = produits.find_one(
             {"_id": produit_id},
             {"version": 1},
             session=session
         )
 
+        # Enregistrer l'evenement produit.
         sync.insert_one(
             {
                 "_id": str(uuid4()),
@@ -229,8 +280,14 @@ def creer_vente(donnees: VenteCreate):
     vente_id = str(uuid4())
 
     def operation(session):
-        verifier_client(donnees.clientId, session)
 
+        # Verifier le client.
+        verifier_client(
+            donnees.clientId,
+            session
+        )
+
+        # Preparer les lignes et calculer le total.
         lignes, montant = preparer_lignes(
             donnees.lignes,
             session
@@ -250,13 +307,18 @@ def creer_vente(donnees: VenteCreate):
             "version": 1
         }
 
+        # Enregistrer la vente.
         ventes.insert_one(
             document.copy(),
             session=session
         )
 
+        # Evenement Outbox CREATE.
         ajouter_evenement(
-            vente_id, "CREATE", 1, session
+            vente_id,
+            "CREATE",
+            1,
+            session
         )
 
         return formater_vente(document)
@@ -266,6 +328,8 @@ def creer_vente(donnees: VenteCreate):
 
 
 def lister_ventes(statut=None, client_id=None):
+    """Lister les ventes avec filtres optionnels."""
+
     filtre = {}
 
     if statut:
@@ -276,16 +340,21 @@ def lister_ventes(statut=None, client_id=None):
 
     return [
         formater_vente(document)
-        for document in ventes.find(filtre).sort("date", -1)
+        for document in ventes.find(filtre).sort(
+            "date", -1
+        )
     ]
 
 
 def consulter_vente(vente_id):
-    return formater_vente(obtenir_vente(vente_id))
+    """Consulter une vente."""
+    return formater_vente(
+        obtenir_vente(vente_id)
+    )
 
 
 def modifier_vente(vente_id, donnees: VenteUpdate):
-    """RG07 : modification seulement en attente."""
+    """RG07 : modifier une vente en attente."""
 
     changements = donnees.model_dump(
         exclude_unset=True
@@ -298,25 +367,36 @@ def modifier_vente(vente_id, donnees: VenteUpdate):
         erreur(422, "Modification invalide")
 
     def operation(session):
-        vente = obtenir_vente(vente_id, session)
+
+        vente = obtenir_vente(
+            vente_id,
+            session
+        )
 
         if vente["statut"] != "en_attente":
-            erreur(409, "Vente non modifiable")
+            erreur(
+                409,
+                "Vente non modifiable"
+            )
 
         modifications = {}
 
+        # Modification du client.
         if "clientId" in changements:
             verifier_client(
                 donnees.clientId,
                 session
             )
+
             modifications["clientId"] = donnees.clientId
 
+        # Modification des lignes.
         if "lignes" in changements:
             lignes, montant = preparer_lignes(
                 donnees.lignes,
                 session
             )
+
             modifications["lignes"] = lignes
             modifications["montant"] = montant
 
@@ -334,7 +414,10 @@ def modifier_vente(vente_id, donnees: VenteUpdate):
         )
 
         if document is None:
-            erreur(409, "Vente non modifiable")
+            erreur(
+                409,
+                "Vente non modifiable"
+            )
 
         ajouter_evenement(
             vente_id,
@@ -350,13 +433,20 @@ def modifier_vente(vente_id, donnees: VenteUpdate):
 
 
 def supprimer_vente(vente_id):
-    """RG07 : suppression seulement en attente."""
+    """RG07 : supprimer une vente en attente."""
 
     def operation(session):
-        vente = obtenir_vente(vente_id, session)
+
+        vente = obtenir_vente(
+            vente_id,
+            session
+        )
 
         if vente["statut"] != "en_attente":
-            erreur(409, "Suppression interdite")
+            erreur(
+                409,
+                "Suppression interdite"
+            )
 
         resultat = ventes.delete_one(
             {
@@ -367,7 +457,10 @@ def supprimer_vente(vente_id):
         )
 
         if resultat.deleted_count != 1:
-            erreur(409, "Suppression impossible")
+            erreur(
+                409,
+                "Suppression impossible"
+            )
 
         ajouter_evenement(
             vente_id,
@@ -381,35 +474,54 @@ def supprimer_vente(vente_id):
 
 
 def confirmer_vente(vente_id):
-    """RG08-RG09 : debiter le stock une seule fois."""
+    """
+    RG08-RG09 :
+    Confirmer la vente et debiter le stock.
+    """
 
     def operation(session):
-        vente = obtenir_vente(vente_id, session)
+
+        vente = obtenir_vente(
+            vente_id,
+            session
+        )
 
         if vente["statut"] != "en_attente":
-            erreur(409, "Vente deja traitee")
+            erreur(
+                409,
+                "Vente deja traitee"
+            )
 
+        # Debiter le stock.
         changer_stock(
             vente["lignes"],
             -1,
             session
         )
 
+        # Confirmer la vente.
         document = ventes.find_one_and_update(
             {
                 "_id": vente_id,
                 "statut": "en_attente"
             },
             {
-                "$set": {"statut": "confirmee"},
-                "$inc": {"version": 1}
+                "$set": {
+                    "statut": "confirmee"
+                },
+                "$inc": {
+                    "version": 1
+                }
             },
             return_document=ReturnDocument.AFTER,
             session=session
         )
 
         if document is None:
-            erreur(409, "Confirmation impossible")
+            erreur(
+                409,
+                "Confirmation impossible"
+            )
 
         ajouter_evenement(
             vente_id,
@@ -428,6 +540,7 @@ def payer_vente(vente_id):
     """RG10 : payer une vente confirmee."""
 
     def operation(session):
+
         document = ventes.find_one_and_update(
             {
                 "_id": vente_id,
@@ -439,15 +552,24 @@ def payer_vente(vente_id):
                     "statut": "payee",
                     "datePaiement": maintenant()
                 },
-                "$inc": {"version": 1}
+                "$inc": {
+                    "version": 1
+                }
             },
             return_document=ReturnDocument.AFTER,
             session=session
         )
 
         if document is None:
-            obtenir_vente(vente_id, session)
-            erreur(409, "Paiement impossible")
+            obtenir_vente(
+                vente_id,
+                session
+            )
+
+            erreur(
+                409,
+                "Paiement impossible"
+            )
 
         ajouter_evenement(
             vente_id,
@@ -463,16 +585,26 @@ def payer_vente(vente_id):
 
 
 def annuler_vente(vente_id):
-    """RG11 : annuler avant paiement."""
+    """RG11 : annuler une vente avant paiement."""
 
     def operation(session):
-        vente = obtenir_vente(vente_id, session)
+
+        vente = obtenir_vente(
+            vente_id,
+            session
+        )
 
         if vente["statut"] not in (
-            "en_attente", "confirmee"
+            "en_attente",
+            "confirmee"
         ):
-            erreur(409, "Annulation interdite")
+            erreur(
+                409,
+                "Annulation interdite"
+            )
 
+        # Restituer le stock si la vente
+        # avait deja ete confirmee.
         if vente["statut"] == "confirmee":
             changer_stock(
                 vente["lignes"],
@@ -486,15 +618,22 @@ def annuler_vente(vente_id):
                 "statut": vente["statut"]
             },
             {
-                "$set": {"statut": "annulee"},
-                "$inc": {"version": 1}
+                "$set": {
+                    "statut": "annulee"
+                },
+                "$inc": {
+                    "version": 1
+                }
             },
             return_document=ReturnDocument.AFTER,
             session=session
         )
 
         if document is None:
-            erreur(409, "Annulation impossible")
+            erreur(
+                409,
+                "Annulation impossible"
+            )
 
         ajouter_evenement(
             vente_id,
@@ -509,15 +648,31 @@ def annuler_vente(vente_id):
         return session.with_transaction(operation)
 
 
-def rembourser_vente(vente_id, retour_en_stock=False):
-    """RG12 : remboursement integral une seule fois."""
+def rembourser_vente(
+    vente_id,
+    retour_en_stock=False
+):
+    """
+    RG12 :
+    Rembourser integralement une vente payee.
+
+    Le retour en stock est optionnel.
+    """
 
     def operation(session):
-        vente = obtenir_vente(vente_id, session)
+
+        vente = obtenir_vente(
+            vente_id,
+            session
+        )
 
         if vente["statut"] != "payee":
-            erreur(409, "Remboursement interdit")
+            erreur(
+                409,
+                "Remboursement interdit"
+            )
 
+        # Restitution optionnelle du stock.
         if retour_en_stock:
             changer_stock(
                 vente["lignes"],
@@ -537,14 +692,19 @@ def rembourser_vente(vente_id, retour_en_stock=False):
                     "montantRembourse": vente["montant"],
                     "retourEnStock": retour_en_stock
                 },
-                "$inc": {"version": 1}
+                "$inc": {
+                    "version": 1
+                }
             },
             return_document=ReturnDocument.AFTER,
             session=session
         )
 
         if document is None:
-            erreur(409, "Remboursement impossible")
+            erreur(
+                409,
+                "Remboursement impossible"
+            )
 
         ajouter_evenement(
             vente_id,

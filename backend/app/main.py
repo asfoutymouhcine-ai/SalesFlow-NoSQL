@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from pymongo.errors import PyMongoError
 from app.routers.vente_router import router as vente_router
+from app.routers import client_router
 
 from app.config.mongodb import (
     db,
@@ -57,6 +58,7 @@ app = FastAPI(
 app.include_router(categorie_router.router)
 app.include_router(produit_router.router)
 app.include_router(vente_router)
+app.include_router(client_router.router)
 
 
 # ============================================
